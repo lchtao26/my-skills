@@ -1,7 +1,6 @@
 ---
 name: gpt-62-sol
 description: Codex GPT-6.2 Sol 经 Orca 调用。默认推理强度 xhigh。
-disable-model-invocation: true
 ---
 
 # gpt-62-sol

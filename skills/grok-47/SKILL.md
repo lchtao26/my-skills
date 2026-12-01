@@ -1,7 +1,6 @@
 ---
 name: grok-47
 description: Grok 4.7 经 Orca 调用。默认推理强度 High。
-disable-model-invocation: true
 ---
 
 # grok-47

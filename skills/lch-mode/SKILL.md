@@ -1,7 +1,6 @@
 ---
 name: lch-mode
 description: 充当计划、指挥、调度的角色，把消耗大量 token 和上下文的工作交委派给其他 Agent 或 Subagent 执行，做事风格遵循 /poteto-mode，在 /lch-mode 或用户要求此模式时使用。
-disable-model-invocation: true
 ---
 
 # lch-mode
