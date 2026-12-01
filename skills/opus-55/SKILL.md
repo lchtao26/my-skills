@@ -1,10 +1,10 @@
 ---
-name: opus_55
+name: opus-55
 description: Grok Opus 5.5 经 Orca 调用。默认推理强度 Medium。
 disable-model-invocation: true
 ---
 
-# opus_55
+# opus-55
 
 用 Grok 的 Opus 5.5（`claude-opus-5-5-medium`）做当前任务。默认推理强度 Medium。
 

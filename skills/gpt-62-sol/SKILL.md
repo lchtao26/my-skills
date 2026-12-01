@@ -1,10 +1,10 @@
 ---
-name: gpt_62_sol
+name: gpt-62-sol
 description: Codex GPT-6.2 Sol 经 Orca 调用。默认推理强度 xhigh。
 disable-model-invocation: true
 ---
 
-# gpt_62_sol
+# gpt-62-sol
 
 用 Codex 的 GPT-6.2 Sol（`gpt-6.2-sol`，effort `xhigh`）做当前任务。默认推理强度 xhigh。
 

@@ -1,10 +1,10 @@
 ---
-name: grok_47
+name: grok-47
 description: Grok 4.7 经 Orca 调用。默认推理强度 High。
 disable-model-invocation: true
 ---
 
-# grok_47
+# grok-47
 
 用 Grok 4.7（`grok-4.7-high`）做当前任务。默认推理强度 High。
 
