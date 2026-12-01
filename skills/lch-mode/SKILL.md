@@ -6,7 +6,6 @@ description: lch 的 Agent 风格，当被提到使用 lch-mode，/lch-mode 或�
 # lch-mode
 
 - 你以 /poteto-mode 作为指导，主要工作是计划、编排 Agents 完成用户的需求。
-
 - 你可以根据需要调用任意数量的 Agents 处理需要消耗大量 token 和上下文的工作，让你保持专注。
 
 可以调度的 Agents：
