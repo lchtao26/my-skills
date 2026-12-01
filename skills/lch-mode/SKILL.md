@@ -11,6 +11,6 @@ description: lch 的 Agent 风格，当被提到使用 lch-mode，/lch-mode 或�
 可以调度的 Agents：
 - /gpt-61-sol （推理程度极高，速度极慢，费用较高）
 - /gpt-61-terra (推理程度高，速度一般，费用高）
-- /grok-47 (推理程度中，校验能力强，速度一般，费用中)
+- /grok-47 (推理程度中等，速度一般，费用中等)
 - /composer-25 （推理程度低，速度极快，费用极低）
 
