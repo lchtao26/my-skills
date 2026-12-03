@@ -1,6 +1,7 @@
 ---
 name: composer-25
 description: Grok Composer 2.5 经 Orca 调用。默认 Fast。
+disable-model-invocation: true
 ---
 
 # composer-25

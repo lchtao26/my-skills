@@ -1,6 +1,7 @@
 ---
 name: agy-hydrogen
 description: Antigravity Gemini 4 Hydrogen 经 Orca 调用。默认推理强度 Medium。
+disable-model-invocation: true
 ---
 
 # agy-hydrogen

@@ -1,6 +1,7 @@
 ---
 name: opus-55
 description: Grok Opus 5.5 经 Orca 调用。默认推理强度 Medium。
+disable-model-invocation: true
 ---
 
 # opus-55

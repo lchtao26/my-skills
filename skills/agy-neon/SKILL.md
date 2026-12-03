@@ -1,6 +1,7 @@
 ---
 name: agy-neon
 description: Antigravity Gemini 4 Neon 经 Orca 调用。默认推理强度 High。
+disable-model-invocation: true
 ---
 
 # agy-neon

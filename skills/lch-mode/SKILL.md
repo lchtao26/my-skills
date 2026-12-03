@@ -1,6 +1,7 @@
 ---
 name: lch-mode
 description: lch 的 Agent 风格，当被提到使用 lch-mode，/lch-mode 或用户要求此模式时使用。
+disable-model-invocation: true
 ---
 
 # lch-mode

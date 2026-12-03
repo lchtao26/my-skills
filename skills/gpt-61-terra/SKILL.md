@@ -1,6 +1,7 @@
 ---
 name: gpt-61-terra
 description: Codex GPT-6.1 Terra 经 Orca 调用。默认推理强度 high。
+disable-model-invocation: true
 ---
 
 # gpt-61-terra
