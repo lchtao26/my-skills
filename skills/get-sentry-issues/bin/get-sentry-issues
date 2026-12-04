@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode, quote
 
@@ -55,9 +56,11 @@ def pages(command):
         seen.add(cursor)
 
 
-def issue_pages(org, project_ids):
+def issue_pages(org, project_ids, period, environment):
     params = [("project", project_id) for project_id in sorted(project_ids)]
-    params += [("statsPeriod", "24h"), ("query", ""), ("limit", "100")]
+    params += [("statsPeriod", period), ("query", ""), ("limit", "100")]
+    if environment:
+        params.append(("environment", environment))
     endpoint = f"organizations/{quote(org, safe='')}/issues/?{urlencode(params)}"
     cursor, seen = None, set()
     while True:
@@ -77,13 +80,16 @@ def issue_pages(org, project_ids):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="统计 Orca 项目过去 24 小时的 Sentry Issue")
+    parser = argparse.ArgumentParser(description="查询 Orca 项目的 Sentry Issue（默认过去 24 小时）")
     parser.add_argument("--org", default="sentry", help="Sentry 组织 slug（默认 sentry）")
     parser.add_argument("--mapping", type=Path, help="Git 仓库到 Sentry slug 列表的 JSON 映射文件")
-    parser.add_argument("--min", type=int, default=2, help="显示数量下限（默认 2）")
+    parser.add_argument("--period", default="24h", choices=["24h", "7d", "14d"], help="查询时间窗口（默认 24h）")
+    parser.add_argument("--project", action="append", help="只显示指定 Sentry 项目 slug，可重复")
+    parser.add_argument("--status", action="append", help="按 issue 状态筛选，可重复")
+    parser.add_argument("--level", action="append", help="按级别筛选，可重复")
+    parser.add_argument("--environment", help="按 Sentry 环境筛选")
+    parser.add_argument("--json", action="store_true", help="以 JSON 输出")
     args = parser.parse_args()
-    if args.min < 0:
-        parser.error("--min 不能小于 0")
 
     mapping = {}
     mapping_path = args.mapping or Path(__file__).resolve().parent.parent / "sentry-projects.json"
@@ -105,7 +111,7 @@ def main():
     progress(1)
     projects = list(pages(["sentry", "project", "list", f"{args.org}/", "--limit", "1000", "--json", "--fields", "id,slug"]))
     slugs = {p["slug"]: str(p["id"]) for p in projects}
-    candidates, rows, invalid = [], [], []
+    candidates, rows, invalid, unmatched = [], [], [], []
     used = set()
     for repo in repos:
         name = repo.get("displayName") or repo.get("path", "")
@@ -123,39 +129,66 @@ def main():
         elif name in slugs:
             targets = [name]
         else:
+            unmatched.append(name)
             continue
-        candidates.append((name, targets))
+        source = "mapping" if key in mapping else "name_candidate"
+        if args.project:
+            targets = [target for target in targets if target in args.project]
+        if targets:
+            candidates.append((name, targets, source))
 
     if invalid:
         if sys.stderr.isatty():
             print("\r\033[2K", end="", file=sys.stderr)
         print("映射中的 Sentry 项目不存在或无权访问: " + "; ".join(invalid), file=sys.stderr)
         return 1
-    project_ids = {slugs[target] for _, targets in candidates for target in targets}
+    if args.project:
+        missing = set(args.project) - {target for _, targets, _ in candidates for target in targets}
+        if missing:
+            raise RuntimeError("项目未匹配 Orca 仓库或不可访问: " + ", ".join(sorted(missing)))
+    project_ids = {slugs[target] for _, targets, _ in candidates for target in targets}
     progress(2)
     by_project = collections.defaultdict(dict)
     if project_ids:
-        for issue in issue_pages(args.org, project_ids):
+        for issue in issue_pages(args.org, project_ids, args.period, args.environment):
             project = issue.get("project") or {}
             if not project.get("slug") or not issue.get("id") or not issue.get("shortId"):
                 raise RuntimeError("Sentry Issue 缺少项目 slug、ID 或短 ID，无法可靠统计")
             if str(project.get("id")) not in project_ids:
                 raise RuntimeError("Sentry 返回了未请求的项目，停止统计")
-            by_project[project["slug"]][str(issue["id"])] = (
-                issue["shortId"], issue.get("level") or "未知",
-                issue.get("status") or "未知", " ".join((issue.get("title") or "未知").split()),
-            )
-    for name, targets in candidates:
+            if args.status and issue.get("status") not in args.status:
+                continue
+            if args.level and issue.get("level") not in args.level:
+                continue
+            stats = (issue.get("stats") or {}).get(args.period)
+            window_count = sum(point[1] for point in stats) if isinstance(stats, list) and stats and all(isinstance(point, list) and len(point) == 2 and isinstance(point[1], (int, float)) for point in stats) else None
+            by_project[project["slug"]][str(issue["id"])] = {
+                "id": issue["shortId"], "level": issue.get("level"), "status": issue.get("status"),
+                "title": " ".join((issue.get("title") or "未知").split()), "url": issue.get("permalink"),
+                "window_events": window_count, "first_seen": issue.get("firstSeen"), "last_seen": issue.get("lastSeen"),
+                "type": issue.get("issueType"), "project": project["slug"],
+            }
+    for name, targets, source in candidates:
         issues = {}
         for target in targets:
             issues.update(by_project[target])
-        if len(issues) >= args.min:
-            rows.append((len(issues), name, sorted(issues.values())))
+        if issues:
+            rows.append({"name": name, "projects": targets, "match": source, "issues": sorted(issues.values(), key=lambda item: item["id"])})
 
     progress(3)
+    rows.sort(key=lambda row: (-len(row["issues"]), row["name"]))
+    if args.json:
+        print(json.dumps({"queried_at": datetime.now(timezone.utc).isoformat(), "period": args.period, "environment": args.environment, "projects": rows, "unmatched_repositories": sorted(unmatched)}, ensure_ascii=False, indent=2))
+        return 0
+    print(f"查询时间（UTC）：{datetime.now(timezone.utc).isoformat()}；窗口：{args.period}；环境：{args.environment or '全部'}")
+    if unmatched:
+        print("未匹配仓库：" + ", ".join(sorted(unmatched)))
+    print("事件数来自 Sentry 时间桶，缺失时显示未知；用户数未显示。")
     print(f"查看详情：sentry issue view {args.org}/<Issue ID>\n")
-    for count, name, issue_ids in sorted(rows, key=lambda row: (-row[0], row[1])):
-        print(f"{name} ({count})")
+    for row in rows:
+        name, issue_ids = row["name"], row["issues"]
+        print(f"{name} ({len(issue_ids)}) [{row['match']}: {', '.join(row['projects'])}]")
+        issue_ids = [(item["id"], item["level"] or "未知", item["status"] or "未知", f"{item['title']} | 事件数: {item['window_events'] if item['window_events'] is not None else '未知'} | {item['url'] or '链接未知'}") for item in issue_ids]
         width = max([len("Issue ID"), *(len(item[0]) for item in issue_ids)])
         level_width = max([len("level"), *(len(item[1]) for item in issue_ids)])
         status_width = max([len("status"), *(len(item[2]) for item in issue_ids)])
