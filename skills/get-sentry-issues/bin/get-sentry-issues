@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Count recent Sentry issues for projects registered in Orca."""
+
+import argparse
+import collections
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlencode, quote
+
+
+def progress(completed):
+    if completed == 3:
+        if sys.stderr.isatty():
+            print("\r\033[2K", end="", file=sys.stderr, flush=True)
+        return
+    bar = "█" * completed + "░" * (3 - completed)
+    line = f"[{bar}] 查询中..."
+    if sys.stderr.isatty():
+        print(f"\r\033[2K{line}", end="", file=sys.stderr, flush=True)
+    else:
+        print(line, file=sys.stderr, flush=True)
+
+
+def run_json(args):
+    try:
+        result = subprocess.run(args, check=True, capture_output=True, text=True)
+        return json.loads(result.stdout)
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"找不到命令: {args[0]}") from exc
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"{args[0]} 查询失败: {exc.stderr.strip()}") from exc
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"{args[0]} 返回了无效 JSON") from exc
+
+
+def pages(command):
+    cursor = None
+    seen = set()
+    while True:
+        page = run_json(command + (["--cursor", cursor] if cursor else []))
+        if isinstance(page, list):
+            yield from page
+            return
+        if not isinstance(page, dict) or not isinstance(page.get("data"), list):
+            raise RuntimeError("Sentry 返回了无法识别的分页结果")
+        yield from page["data"]
+        if not page.get("hasMore"):
+            return
+        cursor = page.get("nextCursor")
+        if not cursor or cursor in seen:
+            raise RuntimeError("Sentry 分页不完整: 游标缺失或重复")
+        seen.add(cursor)
+
+
+def issue_pages(org, project_ids):
+    params = [("project", project_id) for project_id in sorted(project_ids)]
+    params += [("statsPeriod", "24h"), ("query", ""), ("limit", "100")]
+    endpoint = f"organizations/{quote(org, safe='')}/issues/?{urlencode(params)}"
+    cursor, seen = None, set()
+    while True:
+        command = ["sentry", "api", endpoint, "--json"]
+        if cursor:
+            command += ["--cursor", cursor]
+        page = run_json(command)
+        if page.get("status") != 200 or not isinstance(page.get("body"), list):
+            raise RuntimeError("Sentry API 未返回有效的 Issue 列表")
+        yield from page["body"]
+        cursor = (page.get("pagination") or {}).get("nextCursor")
+        if not cursor:
+            return
+        if cursor in seen:
+            raise RuntimeError("Sentry Issue 分页游标重复")
+        seen.add(cursor)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="统计 Orca 项目过去 24 小时的 Sentry Issue")
+    parser.add_argument("--org", default="sentry", help="Sentry 组织 slug（默认 sentry）")
+    parser.add_argument("--mapping", type=Path, help="Git 仓库到 Sentry slug 列表的 JSON 映射文件")
+    parser.add_argument("--min", type=int, default=2, help="显示数量下限（默认 2）")
+    args = parser.parse_args()
+    if args.min < 0:
+        parser.error("--min 不能小于 0")
+
+    mapping = {}
+    mapping_path = args.mapping or Path(__file__).resolve().parent.parent / "sentry-projects.json"
+    if args.mapping is not None and not mapping_path.is_file():
+        raise RuntimeError(f"映射文件不存在: {mapping_path}")
+    if mapping_path.exists():
+        try:
+            mapping = json.loads(mapping_path.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"无法读取映射文件 {mapping_path}: {exc}") from exc
+    if not isinstance(mapping, dict) or any(not isinstance(k, str) or not isinstance(v, list) or not v or any(not isinstance(s, str) or not s for s in v) for k, v in mapping.items()):
+        raise RuntimeError("映射必须是 JSON 对象，键为仓库 canonicalKey，值为非空 Sentry slug 数组")
+
+    progress(0)
+    result = run_json([os.environ.get("ORCA_CLI_COMMAND") or "orca", "repo", "list", "--json"])
+    if not result.get("ok") or not isinstance(result.get("result", {}).get("repos"), list):
+        raise RuntimeError("Orca 没有返回有效的项目清单")
+    repos = result["result"]["repos"]
+    progress(1)
+    projects = list(pages(["sentry", "project", "list", f"{args.org}/", "--limit", "1000", "--json", "--fields", "id,slug"]))
+    slugs = {p["slug"]: str(p["id"]) for p in projects}
+    candidates, rows, invalid = [], [], []
+    used = set()
+    for repo in repos:
+        name = repo.get("displayName") or repo.get("path", "")
+        key = (repo.get("gitRemoteIdentity") or {}).get("canonicalKey")
+        identity = key or repo.get("path")
+        if identity in used:
+            continue
+        used.add(identity)
+        if key in mapping:
+            targets = mapping[key]
+            missing = set(targets) - slugs.keys()
+            if missing:
+                invalid.append(f"{name}: {', '.join(sorted(missing))}")
+                continue
+        elif name in slugs:
+            targets = [name]
+        else:
+            continue
+        candidates.append((name, targets))
+
+    if invalid:
+        if sys.stderr.isatty():
+            print("\r\033[2K", end="", file=sys.stderr)
+        print("映射中的 Sentry 项目不存在或无权访问: " + "; ".join(invalid), file=sys.stderr)
+        return 1
+    project_ids = {slugs[target] for _, targets in candidates for target in targets}
+    progress(2)
+    by_project = collections.defaultdict(dict)
+    if project_ids:
+        for issue in issue_pages(args.org, project_ids):
+            project = issue.get("project") or {}
+            if not project.get("slug") or not issue.get("id") or not issue.get("shortId"):
+                raise RuntimeError("Sentry Issue 缺少项目 slug、ID 或短 ID，无法可靠统计")
+            if str(project.get("id")) not in project_ids:
+                raise RuntimeError("Sentry 返回了未请求的项目，停止统计")
+            by_project[project["slug"]][str(issue["id"])] = (
+                issue["shortId"], issue.get("level") or "未知",
+                issue.get("status") or "未知", " ".join((issue.get("title") or "未知").split()),
+            )
+    for name, targets in candidates:
+        issues = {}
+        for target in targets:
+            issues.update(by_project[target])
+        if len(issues) >= args.min:
+            rows.append((len(issues), name, sorted(issues.values())))
+
+    progress(3)
+    print(f"查看详情：sentry issue view {args.org}/<Issue ID>\n")
+    for count, name, issue_ids in sorted(rows, key=lambda row: (-row[0], row[1])):
+        print(f"{name} ({count})")
+        width = max([len("Issue ID"), *(len(item[0]) for item in issue_ids)])
+        level_width = max([len("level"), *(len(item[1]) for item in issue_ids)])
+        status_width = max([len("status"), *(len(item[2]) for item in issue_ids)])
+        print(f"  {'Issue ID':<{width}}  {'level':<{level_width}}  {'status':<{status_width}}  标题")
+        for issue_id, level, status, title in issue_ids:
+            print(f"  {issue_id:<{width}}  {level:<{level_width}}  {status:<{status_width}}  {title}")
+        print()
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except RuntimeError as exc:
+        if sys.stderr.isatty():
+            print("\r\033[2K", end="", file=sys.stderr)
+        print(f"错误: {exc}", file=sys.stderr)
+        sys.exit(1)
