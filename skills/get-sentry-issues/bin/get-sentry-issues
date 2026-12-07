@@ -5,11 +5,59 @@ import argparse
 import collections
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlencode, quote
+from urllib.parse import urlencode, quote, urlsplit
+
+
+def remote_key(path):
+    result = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
+                            capture_output=True, text=True)
+    if result.returncode:
+        return None
+    remote = result.stdout.strip()
+    if "://" in remote:
+        parsed = urlsplit(remote)
+        host, remote_path = parsed.hostname, parsed.path
+        if not host:
+            return None
+    else:
+        match = re.fullmatch(r"(?:[^@/:]+@)?([^/:]+):(.+)", remote)
+        if not match:
+            return None
+        host, remote_path = match.groups()
+    remote_path = remote_path.strip("/")
+    if remote_path.endswith(".git"):
+        remote_path = remote_path[:-4]
+    return f"{host.lower()}/{remote_path}" if remote_path else None
+
+
+def expand_folders(repos):
+    children, remaining = [], []
+    for repo in repos:
+        if repo.get("kind") != "folder":
+            remaining.append(repo)
+            continue
+        path = Path(repo["path"])
+        try:
+            entries = sorted(path.iterdir())
+        except OSError as exc:
+            print(f"警告: 无法读取 Orca 文件夹 {path}: {exc}", file=sys.stderr)
+            remaining.append(repo)
+            continue
+        found = False
+        for child in entries:
+            if child.is_dir() and (child / ".git").exists():
+                found = True
+                key = remote_key(child)
+                children.append({"path": str(child), "displayName": f"{repo.get('displayName') or path.name}/{child.name}",
+                                 "matchName": child.name, "gitRemoteIdentity": {"canonicalKey": key}})
+        if not found:
+            remaining.append(repo)
+    return children + remaining
 
 
 def progress(completed):
@@ -107,7 +155,7 @@ def main():
     result = run_json([os.environ.get("ORCA_CLI_COMMAND") or "orca", "repo", "list", "--json"])
     if not result.get("ok") or not isinstance(result.get("result", {}).get("repos"), list):
         raise RuntimeError("Orca 没有返回有效的项目清单")
-    repos = result["result"]["repos"]
+    repos = expand_folders(result["result"]["repos"])
     progress(1)
     projects = list(pages(["sentry", "project", "list", f"{args.org}/", "--limit", "1000", "--json", "--fields", "id,slug"]))
     slugs = {p["slug"]: str(p["id"]) for p in projects}
@@ -126,8 +174,8 @@ def main():
             if missing:
                 invalid.append(f"{name}: {', '.join(sorted(missing))}")
                 continue
-        elif name in slugs:
-            targets = [name]
+        elif (match_name := repo.get("matchName", name)) in slugs:
+            targets = [match_name]
         else:
             unmatched.append(name)
             continue
