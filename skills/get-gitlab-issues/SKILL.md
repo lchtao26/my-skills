@@ -1,8 +1,8 @@
 ---
 name: get-gitlab-issues
-description: 查询 Orca 项目的 GitLab Issue 和 Merge Request。用户调用 /get-gitlab-issues 或询问 Orca 项目的开放事项时使用。
+description: 查询 Orca 项目的 GitLab Issue、MR、流水线和 Renovate 依赖面板。用户询问 Orca 项目的开放事项时使用。
 ---
 
-# 查询 GitLab Issue 和 MR
+按绝对路径运行本技能的 `bin/get-gitlab-issues`，需要时查看 `--help`。报告结果和查询错误。
 
-运行本 skill 目录下的 `bin/get-gitlab-issues`，按用户要求传入参数；需要时运行 `--help`。使用绝对路径，报告查询结果和错误。项目范围由本地提交历史推断，不代表业务负责人。
+提交历史只能推断主要开发者。判断业务归属需另找依据。依赖弃用或长期未更新也不足以认定存在漏洞。

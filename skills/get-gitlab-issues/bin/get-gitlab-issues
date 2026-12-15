@@ -4,10 +4,13 @@
 import argparse
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 from collections import Counter
-from urllib.parse import quote, urlsplit
+from pathlib import Path
+from urllib.parse import quote, unquote, urlsplit
 
 BOT_HINTS = ("bot", "renovate", "dependabot", "semantic-release", "gitlab-ci")
 RENOVATE_MR_MARKERS = (
@@ -131,20 +134,77 @@ def count_renovate_packages(description):
     return 0
 
 
-def extract_dashboard_problems(description):
-    lines = (description or "").splitlines()
-    in_section = False
-    problems = []
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("## "):
-            if in_section:
-                break
-            in_section = stripped == "## Repository problems"
+DASHBOARD_SECTIONS = {
+    "pending approval": "pending_approval",
+    "rate-limited": "rate_limited",
+    "mr edited (blocked)": "blocked",
+    "pr edited (blocked)": "blocked",
+    "pending status checks": "pending_status_checks",
+    "abandoned dependencies": "abandoned_dependencies",
+    "deprecations / replacements": "deprecated_dependencies",
+}
+
+DASHBOARD_LABELS = {
+    "pending_approval": "待审批",
+    "rate_limited": "限流",
+    "blocked": "受阻",
+    "pending_status_checks": "待检查",
+    "abandoned_dependencies": "长期未更新",
+    "deprecated_dependencies": "弃用或可替换",
+}
+
+
+def dashboard_fields(description):
+    fields = {name: [] for name in DASHBOARD_LABELS}
+    fields["dashboard_problems"] = []
+    section = None
+    for line in (description or "").splitlines():
+        line = line.strip()
+        if line.startswith("## "):
+            heading = line[3:].strip().lower()
+            section = DASHBOARD_SECTIONS.get(heading)
+            if heading == "repository problems":
+                section = "dashboard_problems"
             continue
-        if in_section and stripped.startswith(("- ", "* ")):
-            problems.append(stripped[2:].strip())
-    return problems
+        if not section:
+            continue
+        if section == "dashboard_problems":
+            if line.startswith(("- ", "* ")):
+                fields[section].append(line[2:].strip())
+        elif section in ("abandoned_dependencies", "deprecated_dependencies"):
+            if not line.startswith("|"):
+                continue
+            cells = line.strip("|").split("|")
+            if len(cells) < 3:
+                continue
+            package = cells[1].strip()
+            if package.lower() == "package" or not package.strip("-: "):
+                continue
+            if package.startswith("[") and "](" in package:
+                package = package[1:].split("](", 1)[0]
+            fields[section].append(package.strip("`"))
+        else:
+            match = re.fullmatch(
+                r"[-*]\s+\[([ xX])\]\s*<!--\s*[\w-]+-branch=([^\s]+?)\s*-->\s*(.+)", line
+            )
+            if match:
+                checked, branch, title = match.groups()
+                fields[section].append({"branch": branch, "title": title, "checked": checked != " "})
+    return fields
+
+
+def print_dashboard(row):
+    counts = [f"{label} {len(row[key])}" for key, label in DASHBOARD_LABELS.items()]
+    print("    " + "，".join(counts))
+    for problem in row["dashboard_problems"]:
+        print(f"    仓库问题 {problem}")
+    for key in ("blocked", "pending_status_checks"):
+        for item in row[key]:
+            status = "（已勾选）" if item["checked"] else ""
+            print(f"    {DASHBOARD_LABELS[key]}{status} {item['branch']}  {item['title']}")
+    for key in ("abandoned_dependencies", "deprecated_dependencies"):
+        if row[key]:
+            print(f"    {DASHBOARD_LABELS[key]} {'、'.join(row[key])}")
 
 
 def classify_item(kind, item, source):
@@ -152,9 +212,7 @@ def classify_item(kind, item, source):
     title = (item.get("title") or "").strip()
     if kind == "issue":
         if source == "renovate" and title == "Dependency Dashboard":
-            return "dependency_dashboard", {
-                "dashboard_problems": extract_dashboard_problems(description),
-            }
+            return "dependency_dashboard", dashboard_fields(description)
         return "issue", {}
     if source == "renovate":
         package_count = count_renovate_packages(description)
@@ -166,14 +224,63 @@ def classify_item(kind, item, source):
     return "mr", {}
 
 
-def fetch_mr_pipeline(host, path, iid):
-    resource = f"projects/{quote(path, safe='')}/merge_requests/{iid}"
-    detail = json.loads(run(["glab", "api", "--hostname", host, resource]))
-    pipeline = detail.get("head_pipeline") or {}
-    return pipeline.get("status"), pipeline.get("web_url")
+def gitlab_api(host, resource, *, paginate=False):
+    command = ["glab", "api", "--hostname", host]
+    if paginate:
+        command.append("--paginate")
+    return json.loads(run([*command, resource]))
 
 
-def build_row(name, path, kind, item, pipeline=None):
+def orca_items(orca, repo_id, endpoint, host, path):
+    executable = Path(shutil.which(orca) or orca).resolve()
+    client = executable.parent.parent / "app.asar.unpacked/out/cli/runtime/client.js"
+    if not client.is_file():
+        raise RuntimeError("找不到 Orca RuntimeClient")
+    helper = Path(__file__).with_name("orca-list.cjs")
+    summaries = json.loads(run(["node", str(helper), str(client), repo_id, endpoint]))
+    routes = ("issues", "work_items") if endpoint == "issues" else ("merge_requests",)
+    for summary in summaries:
+        url = urlsplit(summary["url"])
+        iid = summary["number"]
+        if url.netloc != host or unquote(url.path) not in {
+            f"/{path}/-/{route}/{iid}" for route in routes
+        }:
+            raise RuntimeError("Orca 返回了其他 GitLab 项目的记录")
+    # Orca summaries omit descriptions, full authors and head pipelines.
+    resource = f"projects/{quote(path, safe='')}/{endpoint}"
+    details = []
+    for summary in summaries:
+        iid = summary["number"]
+        item = gitlab_api(host, f"{resource}/{iid}")
+        if not isinstance(item, dict) or item.get("iid") != iid:
+            raise RuntimeError("GitLab 详情编号不匹配")
+        details.append(item)
+    return details
+
+
+def fetch_items(orca, repo_id, host, path, endpoint, all_states):
+    resource = f"projects/{quote(path, safe='')}/{endpoint}"
+    # Historical queries can span thousands of items. Fetch full records in batches.
+    if not all_states:
+        try:
+            items = orca_items(orca, repo_id, endpoint, host, path)
+            return [item for item in items if item["state"] == "opened"]
+        except (RuntimeError, ValueError, KeyError) as exc:
+            print(f"{path} {endpoint} 改用 glab：{exc}", file=sys.stderr)
+    state = "all" if all_states else "opened"
+    items = gitlab_api(host, f"{resource}?state={state}&per_page=100", paginate=True)
+    if endpoint == "merge_requests":
+        for item in items:
+            if item["state"] == "opened":
+                try:
+                    detail = gitlab_api(host, f"{resource}/{item['iid']}")
+                    item["head_pipeline"] = detail.get("head_pipeline")
+                except (RuntimeError, ValueError, KeyError) as exc:
+                    item["pipeline_error"] = str(exc)
+    return items
+
+
+def build_row(name, path, kind, item):
     author_raw = item.get("author") or {}
     source = detect_source(kind, item)
     item_kind, extra = classify_item(kind, item, source)
@@ -196,7 +303,7 @@ def build_row(name, path, kind, item, pipeline=None):
         "url": item["web_url"],
     }
     if kind == "mr":
-        pipeline_status, pipeline_url = pipeline or (None, None)
+        pipeline = item.get("head_pipeline") or {}
         row.update(
             {
                 "source_branch": item.get("source_branch"),
@@ -204,8 +311,8 @@ def build_row(name, path, kind, item, pipeline=None):
                 "draft": bool(item.get("draft") or item.get("work_in_progress")),
                 "has_conflicts": bool(item.get("has_conflicts")),
                 "merge_status": item.get("detailed_merge_status") or item.get("merge_status"),
-                "pipeline_status": pipeline_status,
-                "pipeline_url": pipeline_url,
+                "pipeline_status": pipeline.get("status"),
+                "pipeline_url": pipeline.get("web_url"),
             }
         )
     row.update(extra)
@@ -245,7 +352,7 @@ def is_primary_repo(path, names, emails):
 def main():
     parser = argparse.ArgumentParser(description="查询 Orca 主要开发者项目的 GitLab Issue 和 MR（默认仅开放状态）")
     parser.add_argument("projects", nargs="*", help="Orca 项目名或 GitLab 项目路径，默认查询全部主要开发者项目")
-    parser.add_argument("--type", choices=("all", "issues", "mrs"), default="all", help="查询类型")
+    parser.add_argument("--type", choices=("all", "issues", "mrs"), default="all", help="issues 包含 Renovate 面板，mrs 包含开放 MR 的流水线（--json）")
     parser.add_argument("--all-states", action="store_true", help="包括已关闭或已合并的记录")
     parser.add_argument("--json", action="store_true", help="以 JSON 输出")
     parser.add_argument("--host", default="git.nocode.net", help="glab 使用的 GitLab API 主机")
@@ -278,35 +385,28 @@ def main():
             except RuntimeError as exc:
                 filter_errors.append(f"{display}: {exc}")
                 continue
-            projects.append((display, path))
+            projects.append((display, path, repo["id"]))
 
         if args.projects:
-            missing = [name for name in args.projects if not any(name in project for project in projects)]
+            missing = [name for name in args.projects if not any(name in project[:2] for project in projects)]
             if missing:
                 raise RuntimeError(f"未找到属于主要开发者的 Orca 项目：{', '.join(missing)}")
-            projects = [project for project in projects if any(name in project for name in args.projects)]
 
         rows, errors, seen = [], list(filter_errors), set()
         progress(2)
-        for name, path in projects:
+        for name, path, repo_id in projects:
             if path in seen:
                 continue
             seen.add(path)
             for kind, endpoint in (("issue", "issues"), ("mr", "merge_requests")):
                 if args.type != "all" and args.type != endpoint and not (args.type == "mrs" and kind == "mr"):
                     continue
-                state = "all" if args.all_states else "opened"
-                resource = f"projects/{quote(path, safe='')}/{endpoint}?state={state}&per_page=100"
                 try:
-                    items = json.loads(run(["glab", "api", "--hostname", args.host, "--paginate", resource]))
+                    items = fetch_items(orca, repo_id, args.host, path, endpoint, args.all_states)
                     for item in items:
-                        pipeline = None
-                        if kind == "mr" and item.get("state") == "opened":
-                            try:
-                                pipeline = fetch_mr_pipeline(args.host, path, item["iid"])
-                            except (RuntimeError, ValueError, KeyError) as exc:
-                                errors.append(f"{path} !{item['iid']} pipeline: {exc}")
-                        rows.append(build_row(name, path, kind, item, pipeline))
+                        if "pipeline_error" in item:
+                            errors.append(f"{path} !{item['iid']} pipeline: {item['pipeline_error']}")
+                        rows.append(build_row(name, path, kind, item))
                 except (RuntimeError, ValueError, KeyError) as exc:
                     errors.append(f"{path} {endpoint}: {exc}")
 
@@ -326,6 +426,8 @@ def main():
                 for row in project_rows:
                     marker = "#" if row["type"] == "issue" else "!"
                     print(f"  {marker}{row['iid']}  {row['state']}  {' '.join(row['title'].split())}")
+                    if row["kind"] == "dependency_dashboard":
+                        print_dashboard(row)
                     print(f"    {row['url']}")
                 print()
         else:
