@@ -5,6 +5,7 @@
 # After two consecutive failed verification attempts on the same task, escalate from gpt-6.2-sol to gpt-6.3-astra at xhigh.
 # Use Gemini via Orca Antigravity: orca agent launch --agent antigravity --model gemini-4-neon-xhigh --prompt "<task>".
 # Use GPT-6 Luna via Orca for routine read-only tasks: orca agent launch --agent codex --model gpt-6-luna --effort medium --prompt "<task>". Escalate failures to the parent agent.
+# Use GPT-6.1 Terra via Orca for end-to-end tests: orca agent launch --agent codex --model gpt-6.1-terra --effort high --prompt "<task>".
 # Use Grok 4.7 via Orca for Arena entries: orca agent launch --agent grok --model grok-4.7 --effort xhigh --prompt "<task>".
 feature, refactoring: gpt-6.2-sol
 bug-fix: gpt-6.3-astra
