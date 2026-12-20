@@ -16,7 +16,8 @@
 # Use gpt-6.3-astra high for recovery and diagnosis. Avoid xhigh for routine UI actions.
 # Prefer deterministic checks. The swarm worker makes the final verification using the collected evidence.
 
-# Panels use high. For Orca Antigravity, map gemini-4-neon-high to --model gemini-4-neon.
+# Panel entries override skill defaults. Pass each <model> <effort> to Orca as --model <model> --effort <effort>.
+# Use --agent antigravity for Gemini Neon and --agent codex for Astra.
 # If worker-start rejects the effort, omit it and report the fallback.
 # Pick the first cross-judge from a different vendor than the parent. Report if none is available.
 
@@ -25,7 +26,7 @@ bug-fix: gpt-6.3-astra
 perf-issue: gpt-6.3-astra
 hillclimb: gpt-6.2-sol
 judgment and prose: gpt-6.3-astra
-arena runners: gpt-6.3-astra, gpt-6.2-sol
-arena cross-judge pool: gemini-4-neon-high, gpt-6.3-astra
+arena runners: gemini-4-neon high, gpt-6.3-astra high
+arena cross-judge pool: gemini-4-neon xhigh, gpt-6.3-astra xhigh
 swarm workers: gpt-6.2-sol
-interrogate reviewers: gpt-6.3-astra, gemini-4-neon-high
+interrogate reviewers: gpt-6.3-astra xhigh, gemini-4-neon xhigh
