@@ -23,8 +23,8 @@
 # Panel entries override skill defaults.
 # For Gemini Neon, use `--agent antigravity`. Pass the full model ID and omit `--effort`.
 # For Astra, use `--agent codex`. Pass `--model` and `--effort` separately.
-# For Opus 5.5 Medium, use `--agent grok --model claude-opus-5-5-medium` with `worker-start`.
-# Omit `--effort` for Opus 5.5 Medium. The model ID specifies `medium`.
+# For Opus 5.6 Medium, use `--agent grok --model claude-opus-5-6-medium` with `worker-start`.
+# Omit `--effort` for Opus 5.6 Medium. The model ID specifies `medium`.
 # If `worker-start` rejects `--effort`, omit it and report the fallback.
 # Pick the first cross-judge whose vendor differs from the parent model's vendor. Report if none is available.
 
@@ -33,7 +33,7 @@ bug-fix: gpt-6.3-astra
 perf-issue: gpt-6.3-astra
 hillclimb: gpt-6.2-sol
 judgment and prose: gpt-6.3-astra
-arena runners: gemini-4-neon-high, gpt-6.3-astra high, claude-opus-5-5-medium
+arena runners: gemini-4-neon-high, gpt-6.3-astra high, claude-opus-5-6-medium
 arena cross-judge pool: gemini-4-neon-xhigh, gpt-6.3-astra xhigh
 swarm workers: gpt-6.2-sol
 interrogate reviewers: gpt-6.3-astra xhigh, gemini-4-neon-xhigh
