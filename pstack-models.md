@@ -19,13 +19,11 @@
 # `gemini-*` via Antigravity
 # orca orchestration worker-start --environment local --worktree current --spec 'Task brief' \
 #   --agent antigravity --model gemini-4-neon-high
-# For Gemini Neon at `xhigh`, use `--model gemini-4-neon-xhigh`.
 #
 # `gpt-*` via Codex
 # Use Codex Standard.
 # orca orchestration worker-start --environment local --worktree current --spec 'Task brief' \
 #   --agent codex --model gpt-6.3-astra --effort high
-# For Astra at `xhigh`, change only `--effort` to `xhigh`.
 #
 # `claude-*` and `grok-*` via Grok
 # orca orchestration worker-start --environment local --worktree current --spec 'Task brief' \
